@@ -4,6 +4,7 @@ patches = "latest"
 
 [apps.telegram]
 package = "org.telegram.messenger"
-google_play = "latest"
+google_play = "recommended"
+signer_sha256 = "49c1522548ebacd46ce322b6fd47f6092bb745d0f88082145caf35e14dcc38e1"
 patch_repo = "SysAdminDoc/HushTelegram"
 patches = ["Add Repeat to the message menu", "Bot token sign-in", "Bypass channel restrictions", "Disable analytics", "Disable call debug upload", "Disable double-tap reactions", "Disable draft link previews", "Disable pull to next channel", "Disable update checks", "Exact numbers", "Faster downloads", "Gallery camera on tap", "Hide Premium, gifts and Stars", "Hide Send as button", "Hide Stories", "Hide Telegram Features and Invite Friends", "Hide ads", "Hide channel bar buttons", "Hide greeting stickers", "Hide popular apps", "Hide promotional banners", "Hide recommendations", "Hide sender names when forwarding", "Hide sponsored proxy channel", "Hide translate bar", "HushTelegram settings", "Keep deleted messages", "Keep videos muted on volume keys", "Never send an uncropped photo", "Quiet contacts nag", "Repair Firebase push registration", "Show user and chat IDs", "Suppress screenshot notification", "Turn off haptic feedback", "Turn off reaction effects"]

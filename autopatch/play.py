@@ -1,19 +1,24 @@
-"""Fetch a Google Play delivery and stage the verified APKs for Morphe."""
+"""Fetch APKs from Google Play or APKPure and verify them before patching."""
 
 import os
 import shutil
 import subprocess
-from pathlib import Path
-from zipfile import ZipFile, ZipInfo
+from pathlib import Path, PureWindowsPath
+from zipfile import BadZipFile, ZipFile, ZipInfo
 
 from . import android, github
 from .config import App
 
 GOOPDL = "https://github.com/Villoh/goopdl/releases/download/v2.0.5/goopdl-linux-x86_64"
 GOOPDL_SHA256 = "1dba194e0e4ebd64291a59bd26491d5ba47bbd29d9b68c4b9be401dd0c6541a7"
+APKEEP = "https://github.com/EFForg/apkeep/releases/download/1.1.0/apkeep-x86_64-unknown-linux-gnu"
+APKEEP_SHA256 = "badd7ad9fa7d2f32abe01eaf33b7ff086361a95bbc000a33bf44b630d4bf2140"
+ABIS = {"arm64": "arm64-v8a", "armv7": "armeabi-v7a", "x86": "x86", "x86_64": "x86_64"}
 
 
-def stage(work: Path, package: str, requested: str):
+def stage(
+    work: Path, package: str, requested: str, version_name: str = "", *, abi: str = ""
+):
     parts = {}
     identities = set()
     base_version = ""
@@ -25,16 +30,25 @@ def stage(work: Path, package: str, requested: str):
         parts[split] = apk
         if not split:
             base_version = version
-            if requested != "latest":
-                actual = str(code) if requested.isdigit() else version
-                if requested != actual:
-                    raise ValueError(f"Play delivered {actual}, requested {requested}")
 
     if "" not in parts or len(identities) != 1:
         raise ValueError(
-            "Play delivery needs one base APK and matching signers and version codes"
+            "Delivery needs one base APK and matching signers and version codes"
         )
-    signer, _ = identities.pop()
+    signer, code = identities.pop()
+    if requested.isdigit():
+        if str(code) != requested:
+            raise ValueError(f"Downloaded code {code}, requested {requested}")
+    elif requested != "latest":
+        version_name = requested
+    if version_name and base_version != version_name:
+        raise ValueError(f"Downloaded {base_version}, requested {version_name}")
+
+    # APKPure can return a different ABI split despite apkeep's arch option.
+    split_abis = {a for a in ABIS.values() if "config." + a.replace("-", "_") in parts}
+    if abi and split_abis and abi not in split_abis:
+        raise ValueError(f"Downloaded splits for {sorted(split_abis)}, requested {abi}")
+
     if len(parts) == 1:
         target = work / "source.apk"
         parts[""].rename(target)
@@ -49,7 +63,79 @@ def stage(work: Path, package: str, requested: str):
     return target.name, github.sha256(target), signer, base_version
 
 
-def download(app: App, work: Path, requested: str):
+def client_env(work: Path):
+    return {"PATH": os.environ["PATH"], "HOME": str(work), "LANG": "C.UTF-8"}
+
+
+def unpack_xapk(archive: Path, delivery: Path):
+    with ZipFile(archive) as bundle:
+        for entry in bundle.infolist():
+            if entry.is_dir() or not entry.filename.endswith(".apk"):
+                continue
+            # Check both slash styles, including drive letters and UNC paths.
+            path = PureWindowsPath(entry.filename)
+            if path.anchor or ".." in path.parts:
+                raise ValueError(f"Unsafe XAPK path: {entry.filename!r}")
+            target = delivery / path.name
+            if target.exists():
+                raise ValueError(f"Duplicate APK in XAPK: {path.name!r}")
+            with bundle.open(entry) as src, target.open("xb") as dest:
+                shutil.copyfileobj(src, dest)
+
+
+def apkpure(app: App, work: Path, version_name: str):
+    tool = work / "apkeep"
+    github.download(APKEEP, tool, APKEEP_SHA256)
+    tool.chmod(0o700)
+    outdir = work / "apkpure"
+    outdir.mkdir()
+    abi = ABIS[app.arch]
+    spec = app.package if version_name == "latest" else f"{app.package}@{version_name}"
+    subprocess.run(
+        [
+            tool,
+            "-a",
+            spec,
+            "-d",
+            "apk-pure",
+            "-o",
+            f"acknowledge_dangers=true,arch={abi}",
+            outdir,
+        ],
+        cwd=work,
+        check=True,
+        timeout=900,
+        env=client_env(work),
+    )
+    # apkeep can exit successfully even when the requested version is missing.
+    files = [
+        p for p in outdir.iterdir() if p.suffix in {".apk", ".xapk"} and p.is_file()
+    ]
+    if len(files) != 1:
+        raise RuntimeError(f"Expected one APK or XAPK for {spec}, found {len(files)}")
+
+    delivery = work / "delivery"
+    if delivery.exists():
+        shutil.rmtree(delivery)
+    delivery.mkdir()
+    apk = files[0]
+    if apk.suffix == ".xapk":
+        unpack_xapk(apk, delivery)
+    else:
+        apk.rename(delivery / apk.name)
+    return stage(work, app.package, version_name, abi=abi)
+
+
+def download(app: App, work: Path, requested: str, version_name: str = ""):
+    email = os.getenv("GOOPDL_ACCOUNT_EMAIL", "").strip()
+    token = os.getenv("GOOPDL_AAS_TOKEN", "").strip()
+    proxy = os.getenv("GOOPDL_PROXY", "").strip()
+    if bool(email) != bool(token):
+        raise ValueError("Set GOOPDL_ACCOUNT_EMAIL and GOOPDL_AAS_TOKEN together")
+    env = client_env(work)
+    if email:
+        env.update(GOOPDL_ACCOUNT_EMAIL=email, GOOPDL_AAS_TOKEN=token)
+
     tool = work / "goopdl"
     github.download(GOOPDL, tool, GOOPDL_SHA256)
     tool.chmod(0o700)
@@ -65,24 +151,43 @@ def download(app: App, work: Path, requested: str):
     ]
     if requested != "latest":
         args.extend(["--version", requested])
-    # Use the public client in a temporary home with no Actions or user credentials.
+    if proxy:
+        args.extend(["--proxy", proxy])
     try:
         subprocess.run(
             args,
             cwd=work,
             check=True,
             timeout=900,
-            env={"PATH": os.environ["PATH"], "HOME": str(work), "LANG": "C.UTF-8"},
+            env=env,
+            # Client diagnostics may echo account or proxy credentials.
+            capture_output=bool(email or proxy),
         )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Google Play timed out for {app.package}") from None
     except subprocess.CalledProcessError as error:
-        if error.returncode == 4:
-            message = f"Google Play could not deliver {app.package} ({requested}, {app.arch})."
-            if requested != "latest" and not requested.isdigit():
-                message += " Try the numeric version code for this build."
-            raise RuntimeError(message) from None
-        if error.returncode == 5:
-            raise RuntimeError(
-                f"Google Play rate limit for {app.id}. The next scheduled run will retry."
-            ) from None
-        raise
-    return stage(work, app.package, requested)
+        exit_code = error.returncode
+    else:
+        return stage(work, app.package, requested, version_name, abi=ABIS[app.arch])
+
+    failure = (
+        f"Google Play failed for {app.package} ({requested}, {app.arch}) "
+        f"with exit code {exit_code}"
+    )
+    if exit_code == 2:
+        raise RuntimeError(f"{failure}. Check the goopdl configuration.")
+    version_name = version_name or requested
+    if version_name.isdigit():
+        raise RuntimeError(f"{failure}. APKPure requires a version name.")
+
+    print(f"{failure}. Falling back to APKPure.")
+    try:
+        return apkpure(app, work, version_name)
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        BadZipFile,
+        subprocess.SubprocessError,
+    ) as error:
+        raise RuntimeError(f"{failure}. APKPure failed: {error}") from None

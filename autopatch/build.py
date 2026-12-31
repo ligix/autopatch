@@ -17,7 +17,14 @@ from .config import App, Config
 
 def morphe(work: Path, *args, **kwargs):
     env = os.environ.copy()
-    for secret in ("GH_TOKEN", "APK_KEYSTORE_PASSWORD", "APK_KEYSTORE_BASE64"):
+    for secret in (
+        "GH_TOKEN",
+        "APK_KEYSTORE_PASSWORD",
+        "APK_KEYSTORE_BASE64",
+        "GOOPDL_ACCOUNT_EMAIL",
+        "GOOPDL_AAS_TOKEN",
+        "GOOPDL_PROXY",
+    ):
         env.pop(secret, None)
     return subprocess.run(
         ["java", "-jar", "morphe.jar", *args],
@@ -56,7 +63,7 @@ def catalog(config: Config, app: App):
             morphe(work, command, "--patches", "patches.mpp", "-f", app.package)
 
 
-def recommended_version(work: Path, package: str) -> str:
+def recommended_version(work: Path, package: str, arch: str) -> tuple[str, str]:
     result = morphe(
         work,
         "list-versions",
@@ -68,7 +75,7 @@ def recommended_version(work: Path, package: str) -> str:
         stderr=subprocess.STDOUT,
     )
     match = re.search(
-        r"^[ \t]*([a-zA-Z0-9][\w.+ -]*?)(?: \[versionCodes: [^\]\n]+\])? "
+        r"^[ \t]*([a-zA-Z0-9][\w.+ -]*?)(?: \[versionCodes: ([^\]\n]+)\])? "
         r"\(\d+ patch(?:es)?\)",
         result.stdout,
         re.MULTILINE,
@@ -78,7 +85,12 @@ def recommended_version(work: Path, package: str) -> str:
             f"No stable app version listed by Morphe for {package}. "
             "Specify a Google Play version or a direct APK URL."
         )
-    return match[1]
+    codes = (match[2] or "").strip()
+    if codes.isdigit():
+        return match[1], codes
+    abi = play.ABIS[arch].upper().replace("-", "_")
+    by_arch = dict(re.findall(r"(\w+)\s*=\s*(\d+)", codes))
+    return match[1], by_arch.get(abi, "")
 
 
 def needs_recommended(app: App, url: str) -> bool:
@@ -88,12 +100,16 @@ def needs_recommended(app: App, url: str) -> bool:
 def source(app: App, work: Path, asset: github.Asset):
     url = asset.url
     requested = app.google_play
+    version_name = ""
     if needs_recommended(app, url):
-        requested = recommended_version(work, app.package)
-        print(f"Using Morphe's suggested version {requested} for {app.package}")
-        url = url.replace("{version}", quote(requested, safe=""))
+        version_name, code = recommended_version(work, app.package, app.arch)
+        print(f"Using Morphe's suggested version {version_name} for {app.package}")
+        requested = code or version_name
+        url = url.replace("{version}", quote(version_name, safe=""))
     if app.google_play:
-        filename, checksum, signer, version = play.download(app, work, requested)
+        filename, checksum, signer, version = play.download(
+            app, work, requested, version_name
+        )
     else:
         filename = "source.apk"
         apk = work / filename

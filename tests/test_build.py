@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -135,6 +136,22 @@ class ConfigurationTests(unittest.TestCase):
 
 
 class DownloadTests(unittest.TestCase):
+    @patch.object(subprocess, "run")
+    def test_morphe_receives_no_secrets(self, run):
+        secrets = {
+            "GOOPDL_ACCOUNT_EMAIL": "me@example.org",
+            "GOOPDL_AAS_TOKEN": "example-token",
+            "GOOPDL_PROXY": "http://user:password@proxy.example.org",
+            "APK_KEYSTORE_BASE64": "key",
+            "APK_KEYSTORE_PASSWORD": "password",
+            "GH_TOKEN": "github-token",
+        }
+        with patch.dict(os.environ, secrets):
+            build.morphe(Path("work"), "list-versions")
+        env = run.call_args.kwargs["env"]
+        self.assertTrue(secrets.keys().isdisjoint(env))
+        self.assertEqual(env["PATH"], os.environ["PATH"])
+
     @patch.object(build, "morphe")
     @patch.object(github, "download")
     @patch.object(github, "release_asset")
@@ -163,15 +180,39 @@ class DownloadTests(unittest.TestCase):
             build.tools(config.Config({app.id: app}), app)
 
     @patch.object(build, "morphe")
-    def test_recommendations_with_version_codes_and_one_patch(self, morphe):
+    def test_recommended_code_matches_architecture(self, morphe):
         morphe.return_value.stdout = (
             "Most common compatible versions:\n"
-            "\t14.0.0 TV [versionCodes: ARM64_V8A=100, X86=101] (1 patch)\n"
+            "\t14.0.0 TV [versionCodes: ARM64_V8A=100, ARMEABI_V7A=101, "
+            "X86_64=102, X86=103] (1 patch)\n"
             "\t15.0.0 (2 patches)\n"
         )
-        self.assertEqual(
-            build.recommended_version(Path("work"), APP.package), "14.0.0 TV"
-        )
+        for arch, code in [
+            ("arm64", "100"),
+            ("armv7", "101"),
+            ("x86_64", "102"),
+            ("x86", "103"),
+        ]:
+            with self.subTest(arch=arch):
+                self.assertEqual(
+                    build.recommended_version(Path("work"), APP.package, arch),
+                    ("14.0.0 TV", code),
+                )
+
+    @patch.object(build, "morphe")
+    def test_recommended_unkeyed_or_missing_code(self, morphe):
+        for annotation, code in [
+            ("", ""),
+            (" [versionCodes: 74211]", "74211"),
+            (" [versionCodes: ARM64_V8A=74211]", "74211"),
+            (" [versionCodes: X86=74212]", ""),
+        ]:
+            with self.subTest(annotation=annotation):
+                morphe.return_value.stdout = f"13.4.6{annotation} (77 patches)"
+                self.assertEqual(
+                    build.recommended_version(Path("work"), APP.package, "arm64"),
+                    ("13.4.6", code),
+                )
 
     @patch.object(github, "api")
     def test_git_release_requires_one_match(self, api):
@@ -206,7 +247,11 @@ class DownloadTests(unittest.TestCase):
     @patch.object(android, "certificate", return_value="abc")
     @patch.object(android, "info", return_value=(APP.package, 3, "1.2.3"))
     def test_template_and_source_checks(self, info, certificate, download, morphe):
-        morphe.return_value.stdout = "Most common compatible versions:\n\t1.2.3 (14 patches)\n\t1.2.1 (13 patches)"
+        morphe.return_value.stdout = (
+            "Most common compatible versions:\n"
+            "\t1.2.3 [versionCodes: ARM64_V8A=123] (14 patches)\n"
+            "\t1.2.1 (13 patches)"
+        )
         template = github.Asset("https://example.org/{version}/arm.apk")
         work = Path("work")
         filename, upstream = build.source(APP, work, template)

@@ -79,6 +79,9 @@ jobs:
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
+          GOOPDL_ACCOUNT_EMAIL: ${{ secrets.GOOPDL_ACCOUNT_EMAIL }}
+          GOOPDL_AAS_TOKEN: ${{ secrets.GOOPDL_AAS_TOKEN }}
+          GOOPDL_PROXY: ${{ secrets.GOOPDL_PROXY }}
           FORCE: ${{ inputs.force || false }}
         run: |
           args=()

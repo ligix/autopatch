@@ -46,7 +46,9 @@ patches = ["Clone app", "Disable Play Store updates"]
 | `patches` | Omit or set to `"default"` for the bundle's defaults, or list exact patch names. |
 | `signer_sha256` | Upstream signing cert SHA-256. If omitted, Autopatch pins the signer seen on the first release. |
 
-Google Play uses [goopdl](https://github.com/Villoh/goopdl) (split APKs are merged; OBBs and asset packs aren't supported). `"recommended"` and version names only resolve against versions Play currently offers; pass a numeric version code to request an older build directly. If the version is unavailable, patching fails.
+Google Play uses [goopdl](https://github.com/Villoh/goopdl) and falls back to APKPure via [apkeep](https://github.com/EFForg/apkeep) if Play fails (except when requesting a bare numeric version code). Split APKs are merged; OBBs and asset packs aren't supported. `"recommended"` uses the architecture's version code on Play when available and the version name on APKPure.
+
+Anonymous Play downloads often get blocked on GitHub Actions IPs. To fetch directly from Play, add Actions secrets `GOOPDL_ACCOUNT_EMAIL` + `GOOPDL_AAS_TOKEN` (see [goopdl auth](https://villoh.github.io/goopdl/docs/authentication/)) and/or `GOOPDL_PROXY` (`http://` or `socks5://`). Pin `signer_sha256` when relying on APKPure fallback.
 
 ## Workflow
 
