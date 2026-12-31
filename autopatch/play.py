@@ -3,7 +3,9 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path, PureWindowsPath
+from urllib.parse import unquote, urlsplit
 from zipfile import BadZipFile, ZipFile, ZipInfo
 
 from . import android, github
@@ -65,6 +67,36 @@ def stage(
 
 def client_env(work: Path):
     return {"PATH": os.environ["PATH"], "HOME": str(work), "LANG": "C.UTF-8"}
+
+
+def redact(text: str | bytes | None, *secrets: str, proxy: str = "") -> str:
+    if not text:
+        return ""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    values = [s for s in secrets if s]
+    if proxy:
+        parsed = urlsplit(proxy)
+        userinfo = (
+            f"{parsed.username}:{parsed.password}"
+            if parsed.username and parsed.password
+            else ""
+        )
+        values.extend(
+            v
+            for part in (
+                proxy,
+                parsed.netloc,
+                userinfo,
+                parsed.hostname or "",
+                parsed.password or "",
+            )
+            for v in (part, unquote(part))
+            if v
+        )
+    for value in sorted(set(values), key=len, reverse=True):
+        text = text.replace(value, "[REDACTED]")
+    return text
 
 
 def unpack_xapk(archive: Path, delivery: Path):
@@ -162,11 +194,17 @@ def download(app: App, work: Path, requested: str, version_name: str = ""):
             env=env,
             # Client diagnostics may echo account or proxy credentials.
             capture_output=bool(email or proxy),
+            text=True,
+            errors="replace",
         )
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"Google Play timed out for {app.package}") from None
     except subprocess.CalledProcessError as error:
         exit_code = error.returncode
+        for stream in (error.stdout, error.stderr):
+            cleaned = redact(stream, email, token, proxy=proxy).strip()
+            if cleaned:
+                print(cleaned, file=sys.stderr, flush=True)
     else:
         return stage(work, app.package, requested, version_name, abi=ABIS[app.arch])
 
@@ -180,7 +218,7 @@ def download(app: App, work: Path, requested: str, version_name: str = ""):
     if version_name.isdigit():
         raise RuntimeError(f"{failure}. APKPure requires a version name.")
 
-    print(f"{failure}. Falling back to APKPure.")
+    print(f"{failure}. Falling back to APKPure.", flush=True)
     try:
         return apkpure(app, work, version_name)
     except (

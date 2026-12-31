@@ -186,10 +186,22 @@ class PlayTests(unittest.TestCase):
             GOOPDL_AAS_TOKEN="secret-token",
             GOOPDL_PROXY="https://user:private@proxy.example.org",
         )
-        self.fail_play(4)
+
+        def fail_with_output(args, **kwargs):
+            if args[0] == self.work / "goopdl":
+                raise subprocess.CalledProcessError(
+                    4,
+                    args,
+                    output="Account: test@example.org token=secret-token",
+                    stderr="Delivery failed via https://user:private@proxy.example.org (HTTP 403).",
+                )
+            return None
+
+        self.run.side_effect = fail_with_output
         output = io.StringIO()
         with (
             contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(output),
             self.assertRaisesRegex(
                 RuntimeError, r"Google Play.*exit code 4.*APKPure.*found 0"
             ) as caught,
@@ -197,7 +209,15 @@ class PlayTests(unittest.TestCase):
             play.download(APP, self.work, "1.3")
         log = output.getvalue() + "".join(traceback.format_exception(caught.exception))
         self.assertIn("Falling back to APKPure", log)
-        for secret in ("private", "secret-token", "test@example.org"):
+        self.assertIn("Delivery failed via", log)
+        self.assertIn("HTTP 403", log)
+        for secret in (
+            "private",
+            "secret-token",
+            "test@example.org",
+            "proxy.example.org",
+            "user:private",
+        ):
             self.assertNotIn(secret, log)
         self.assertEqual(self.run.call_count, 2)
         self.assertEqual(self.run.call_args.args[0][2], APP.package + "@1.3")
