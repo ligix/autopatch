@@ -1,0 +1,19 @@
+# Copy this file to apps.toml and edit it for the apps you want to build.
+
+[apps.calculator]
+package = "org.fossify.math"
+google_play = "latest"
+patches = ["Clone app"]
+
+[apps.clock]
+package = "org.fossify.clock"
+github = "FossifyOrg/Clock"
+asset = "clock-*-foss-release.apk"
+signer_sha256 = "affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292"
+patches = ["Clone app", "Disable Play Store updates"]
+
+# YouTube Music's default patches require Morphe MicroG.
+# [apps.music]
+# package = "com.google.android.apps.youtube.music"
+# google_play = "recommended"
+# patch_repo = "MorpheApp/morphe-patches"

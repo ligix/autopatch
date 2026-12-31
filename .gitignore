@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+*.apk
+*.idsig
+.ruff_cache/
+*.jar
+*.mpp
+*.keystore
+*.p12
+*.jks
